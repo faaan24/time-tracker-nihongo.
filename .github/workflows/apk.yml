@@ -1,13 +1,12 @@
-
 name: Buat APK
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versi release baru, contoh v1.0.0'
+        description: 'Versi release baru'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.0.1'
 
 permissions:
   contents: write
@@ -28,37 +27,34 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Prepare Android
+      - name: Setup Capacitor
         run: |
-          mkdir www && cp index.html www/
+          mkdir -p www
+          cp index.html www/
           npm init -y
-          npm i @capacitor/core@7 @capacitor/android@7
-          npm i -D @capacitor/cli@7
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7 @capacitor/assets
           npx cap init "Time Tracker" com.timetracker.jlpt --web-dir www
           npx cap add android
-          mkdir assets && cp icon.png assets/logo.png
-          npm i -D @capacitor/assets@3
-          npx capacitor-assets generate --android --iconBackgroundColor '#10195c' --splashBackgroundColor '#10195c'
+          mkdir -p assets
+          cp icon.png assets/logo.png
+          npx capacitor-assets generate --android
 
-      - name: Setup Keystore
+      - name: Configure signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-
-      - name: Build Release APK
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
           cat >> android/app/build.gradle <<'EOF'
 
           android {
               signingConfigs {
                   release {
-                      storeFile file(System.getenv("KEYSTORE_PATH"))
+                      storeFile file("release.jks")
                       storePassword System.getenv("KEYSTORE_PASSWORD")
                       keyAlias System.getenv("KEY_ALIAS")
                       keyPassword System.getenv("KEY_PASSWORD")
@@ -70,18 +66,25 @@ jobs:
                   }
               }
               defaultConfig {
-                  versionCode ${{ github.run_number }} + 1
+                  versionCode Integer.parseInt(System.getenv("BUILD_NUMBER")) + 1
               }
           }
           EOF
 
+      - name: Build Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease
 
       - uses: actions/upload-artifact@v4
         with:
-          name: time-tracker-apk
+          name: time-tracker-release
           path: android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish release
@@ -89,5 +92,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          gh release create "$VERSION" android/app/build/outputs/apk/release/app-release.apk --target "$GITHUB_SHA" --title "Time Tracker $VERSION" --notes "APK Time Tracker JLPT"
-
+          gh release create "$VERSION" \
+            android/app/build/outputs/apk/release/app-release.apk \
+            --target "$GITHUB_SHA" \
+            --title "Time Tracker $VERSION" \
+            --notes "Signed release APK Time Tracker JLPT"
